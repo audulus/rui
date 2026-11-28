@@ -18,6 +18,16 @@ impl<S> Clone for StateHandle<S> {
     }
 }
 
+/// Handles are equal when they refer to the same state, so one can be part of a `memo_on`
+/// input.
+impl<S> PartialEq for StateHandle<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<S> Eq for StateHandle<S> {}
+
 impl<S: 'static> StateHandle<S> {
     pub fn new(id: ViewId) -> Self {
         Self {
