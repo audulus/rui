@@ -27,8 +27,9 @@ ONLY=invalidate_all cargo run --release --example profile_hover
 
 `examples/profile_hover.rs` runs the `app` scenario headless, with vger's real text measurement
 but no window. It times `Context::update` (the anim pass, layout and the dirty walk) with no
-writes (`idle`), with the pointer moving between two order rows (`hover`), and with everything
-laid out again (`invalidate_all`). `ONLY` picks one case, which is handy under a sampling
+writes (`idle`), with the pointer moving between two order rows (`hover`), with everything
+laid out again (`invalidate_all`), and with a live update's write to the app state, which the
+orders table doesn't show (`tick`), and with both in each update (`hover_tick`). `ONLY` picks one case, which is handy under a sampling
 profiler. Drawing isn't measured: it needs a window surface.
 
 ## What it shows

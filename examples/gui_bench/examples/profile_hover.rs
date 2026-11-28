@@ -75,11 +75,11 @@ fn main() {
             if write == 2 {
                 cx.invalidate_all();
             }
-            if write == 3 {
+            if write == 3 || write == 4 {
                 // A live update: a write to the app state that the orders table doesn't show.
                 cx[app].live.tick += 1;
             }
-            if write == 1 {
+            if write == 1 || write == 4 {
                 let event = Event::TouchMove {
                     id: 0,
                     position: points[i % 2],
@@ -107,6 +107,7 @@ fn main() {
         ("hover", 1),
         ("invalidate_all", 2),
         ("tick", 3),
+        ("hover_tick", 4),
     ] {
         if only.as_deref().is_none_or(|o| o == label) {
             run(label, &mut cx, write);

@@ -79,6 +79,9 @@ struct ListNode {
     /// `Context::write_gen` and the node's `writes_under` at the last `sync_keyed_children`.
     synced_gen: u64,
     synced_writes: u64,
+    /// The generation of the layout of the enclosing `memo_on` view, and the node's
+    /// `writes_under`, when the list was last synced in one (see `Context::memo_keeps_keys`).
+    memo_synced: Option<(u64, u64)>,
     /// The items with a write under them, with the generation of the write, oldest first, as
     /// many as `WRITTEN_ITEMS`.
     written: Vec<(u64, ViewId)>,
@@ -135,10 +138,24 @@ pub(crate) struct ListLayout {
 }
 
 /// The last input of a `memo_on` view, kept in its node's `state`.
-pub(crate) struct MemoInput<T> {
-    value: T,
+pub(crate) struct MemoInput {
+    value: Box<dyn Any>,
+    /// The address of the function that builds the view: two with the same view type share
+    /// the node, as the branches of an `if` do.
+    func: usize,
     /// `Context::write_gen` when the input last changed.
     changed: u64,
+    /// `Context::write_gen` and the node's `writes_under` when its last layout started, if
+    /// it was laid out with this input.
+    laid_out: Option<(u64, u64)>,
+}
+
+/// What `Context::leave_memo` restores when a walk leaves a `memo_on` view.
+pub(crate) struct MemoBefore {
+    ancestor_gen: u64,
+    bound: ViewId,
+    reads: usize,
+    laying_out: bool,
 }
 
 /// What a `state` view's layout depends on, and the size it computed.
@@ -359,12 +376,14 @@ impl Context {
     {
         // Fast paths: only the items were written, or the keys are unchanged.
         let write_gen = self.write_gen;
+        let memo_stamp = self.memo_layout_stamp();
         {
             let node = self.node(parent);
             if let Some(list) = &node.list
                 && node.children.len() == keys.len()
                 && list.keys.len() == keys.len()
                 && (write_gen - list.synced_gen == node.writes_under - list.synced_writes
+                    || self.memo_keeps_keys(list, node.writes_under)
                     || list.keys.iter().copied().eq(keys.clone()))
             {
                 // Keys that changed without a write outside the items would keep their items'
@@ -378,6 +397,9 @@ impl Context {
                 let list = self.node_mut(parent).list.as_mut().unwrap();
                 list.synced_gen = write_gen;
                 list.synced_writes = writes;
+                if let Some(stamp) = memo_stamp {
+                    list.memo_synced = Some((stamp, writes));
+                }
                 return;
             }
         }
@@ -424,6 +446,9 @@ impl Context {
         list.duplicates = duplicates;
         list.synced_gen = write_gen;
         list.synced_writes = writes;
+        if let Some(stamp) = memo_stamp {
+            list.memo_synced = Some((stamp, writes));
+        }
         // The items moved: none is laid out where it is now.
         list.layout = None;
         if list.measured.is_some() {
@@ -646,11 +671,13 @@ impl Context {
     }
 
     /// Were none of the states read so far in this walk, by the views around the one being
-    /// laid out, written after generation `stamp`?
+    /// laid out, written after generation `stamp`? Reads above the nearest enclosing `memo_on`
+    /// don't count: what they read reaches the views under it only through its input.
     pub(crate) fn reads_unchanged_since(&self, stamp: u64) -> bool {
         self.reads
             .borrow()
             .iter()
+            .skip(self.memo_reads)
             .all(|r| self.is_live(*r) && self.nodes[r.index as usize].state_gen <= stamp)
     }
 
@@ -740,56 +767,130 @@ impl Context {
         self.ancestor_gen.set(before);
     }
 
-    /// Enters the `memo_on` view at `id` with `input` during a walk. Its views depend only on
-    /// `input` and on the states read under it, not on what the enclosing views read: when
-    /// `input` differs from the last one, the results cached under it go stale, and otherwise
-    /// they stay valid whatever was written above. Returns what `leave_memo` needs to restore.
-    pub(crate) fn enter_memo<T: PartialEq + Clone + 'static>(
+    /// Enters the `memo_on` view at `id` with `input`, built by the function at address `func`,
+    /// during a walk. Its views depend only on `input`, `func` and the states read under it,
+    /// not on what the enclosing views read: when `input` or `func` differs from the last one,
+    /// the results cached under it go stale, and otherwise they stay valid whatever was written
+    /// above. Returns what `leave_memo` needs to restore.
+    pub(crate) fn enter_memo<T: Eq + Clone + 'static>(
         &mut self,
         id: ViewId,
         input: &T,
-    ) -> (u64, ViewId) {
+        func: usize,
+    ) -> MemoBefore {
         let unchanged = self
             .node(id)
             .state
             .as_ref()
-            .and_then(|s| s.downcast_ref::<MemoInput<T>>())
-            .filter(|last| last.value == *input)
+            .and_then(|s| s.downcast_ref::<MemoInput>())
+            .filter(|last| last.func == func && last.value.downcast_ref() == Some(input))
             .map(|last| last.changed);
         let input_gen = match unchanged {
             Some(changed) => changed,
             None => {
                 // The first input: nothing is cached under it yet. A new one: nothing is
-                // written, but the results cached under it before this generation are stale.
+                // written, but the results cached under it before this generation are stale,
+                // and if this walk comes after the layout of an update, the next update has
+                // to lay it out.
                 if self.node(id).state.is_some() {
                     self.write_gen += 1;
+                    self.set_dirty();
                 }
                 let changed = self.write_gen;
                 self.node_mut(id).state = Some(Box::new(MemoInput {
-                    value: input.clone(),
+                    value: Box::new(input.clone()),
+                    func,
                     changed,
+                    laid_out: None,
                 }));
                 changed
             }
         };
-        let before = (self.ancestor_gen.get(), self.memo_bound);
+        let before = MemoBefore {
+            ancestor_gen: self.ancestor_gen.get(),
+            bound: self.memo_bound,
+            reads: self.memo_reads,
+            laying_out: self.memo_laying_out,
+        };
         self.ancestor_gen.set(input_gen);
         self.memo_bound = id;
+        self.memo_reads = self.reads.borrow().len();
+        self.memo_laying_out = false;
         before
     }
 
-    pub(crate) fn leave_memo(&mut self, before: (u64, ViewId)) {
-        self.ancestor_gen.set(before.0);
-        self.memo_bound = before.1;
+    pub(crate) fn leave_memo(&mut self, before: MemoBefore) {
+        self.ancestor_gen.set(before.ancestor_gen);
+        self.memo_bound = before.bound;
+        self.memo_reads = before.reads;
+        self.memo_laying_out = before.laying_out;
+    }
+
+    /// Starts the layout of the `memo_on` view at `id`, entered with `enter_memo`, at
+    /// generation `stamp`: the lists synced under it until `leave_memo` note that they were
+    /// synced in this layout (see `memo_keeps_keys`).
+    pub(crate) fn begin_memo_layout(&mut self, id: ViewId, stamp: u64) {
+        let writes = self.node(id).writes_under;
+        if let Some(memo) = self.memo_input_mut(id) {
+            memo.laid_out = Some((stamp, writes));
+            self.memo_laying_out = true;
+        }
+    }
+
+    fn memo_input(&self, id: ViewId) -> Option<&MemoInput> {
+        self.node(id).state.as_ref()?.downcast_ref()
+    }
+
+    fn memo_input_mut(&mut self, id: ViewId) -> Option<&mut MemoInput> {
+        self.node_mut(id).state.as_mut()?.downcast_mut()
     }
 
     /// The write generation at which the input of the `memo_on` view at `id` last changed.
-    pub(crate) fn memo_input_gen<T: 'static>(&self, id: ViewId) -> u64 {
-        self.node(id)
-            .state
-            .as_ref()
-            .and_then(|s| s.downcast_ref::<MemoInput<T>>())
-            .map_or(0, |m| m.changed)
+    pub(crate) fn memo_input_gen(&self, id: ViewId) -> u64 {
+        self.memo_input(id).map_or(0, |m| m.changed)
+    }
+
+    /// The generation of the layout of the nearest enclosing `memo_on` view that this walk is
+    /// in, if it is in one.
+    fn memo_layout_stamp(&self) -> Option<u64> {
+        if !self.memo_laying_out {
+            return None;
+        }
+        self.memo_input(self.memo_bound)?
+            .laid_out
+            .map(|(stamp, _)| stamp)
+    }
+
+    /// Can the list `list`, with `writes` writes under it now, keep its keys because of the
+    /// nearest enclosing `memo_on` view? Its views are built only from its input and the states
+    /// read under it, so if none of those changed since its last layout, and every write under
+    /// it since was in the list's items, its function built the same keys as then, which the
+    /// list was synced to in that layout.
+    fn memo_keeps_keys(&self, list: &ListNode, writes: u64) -> bool {
+        let id = self.memo_bound;
+        if id.is_default() || !self.is_live(id) {
+            return false;
+        }
+        let node = self.node(id);
+        let (Some(memo), Some(cache), Some((synced, synced_writes))) = (
+            self.memo_input(id),
+            node.layout_cache.as_ref(),
+            list.memo_synced,
+        ) else {
+            return false;
+        };
+        let Some((stamp, memo_writes)) = memo.laid_out else {
+            return false;
+        };
+        synced == stamp
+            && cache.stamp == stamp
+            && stamp >= self.floor_gen
+            && memo.changed <= stamp
+            && cache
+                .foreign
+                .iter()
+                .all(|r| self.is_live(*r) && self.nodes[r.index as usize].state_gen <= stamp)
+            && node.writes_under - memo_writes == writes - synced_writes
     }
 
     /// The size a `state` view at `id` computed for proposed size `proposed`, if it is still
@@ -941,6 +1042,12 @@ impl Context {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries.dedup_by(|a, b| a.0 == b.0);
         entries
+    }
+
+    /// The keys the list at `id` was last synced to.
+    #[cfg(test)]
+    pub(crate) fn list_keys(&self, id: ViewId) -> &[u64] {
+        self.node(id).list.as_ref().map_or(&[], |l| &l.keys)
     }
 
     /// Returns the id of the view at `path`, a list of labels from the root (whose label is 0),

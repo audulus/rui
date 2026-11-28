@@ -13,7 +13,7 @@ pub struct MemoOnView<T, V> {
 
 impl<T, V> DynView for MemoOnView<T, V>
 where
-    T: PartialEq + Clone + 'static,
+    T: Eq + Clone + 'static,
     V: View,
 {
     fn process(
@@ -24,7 +24,7 @@ where
         actions: &mut Vec<Box<dyn Any>>,
     ) {
         let mid = cx.child(vid, 0);
-        let before = cx.enter_memo(mid, &self.input);
+        let before = cx.enter_memo(mid, &self.input, self.func as usize);
         if !(matches!(event, Event::Anim) && cx.skip_anim(mid)) {
             let cid = cx.child(mid, 0);
             (self.func)(&self.input, cx).process(event, cid, cx, actions);
@@ -34,7 +34,7 @@ where
 
     fn draw(&self, vid: ViewId, args: &mut DrawArgs) {
         let mid = args.cx.child(vid, 0);
-        let before = args.cx.enter_memo(mid, &self.input);
+        let before = args.cx.enter_memo(mid, &self.input, self.func as usize);
         let cid = args.cx.child(mid, 0);
         (self.func)(&self.input, args.cx).draw(cid, args);
         args.cx.leave_memo(before);
@@ -42,7 +42,7 @@ where
 
     fn layout(&self, vid: ViewId, args: &mut LayoutArgs) -> LocalSize {
         let mid = args.cx.child(vid, 0);
-        let before = args.cx.enter_memo(mid, &self.input);
+        let before = args.cx.enter_memo(mid, &self.input, self.func as usize);
 
         // Reuse the last layout unless the proposed size or the input changed, or a state it
         // depends on was written: one under it, or one it read.
@@ -53,6 +53,7 @@ where
 
         let stamp = args.cx.write_gen;
         let proposed = args.sz;
+        args.cx.begin_memo_layout(mid, stamp);
         let reads = args.cx.begin_reads();
 
         let view = (self.func)(&self.input, args.cx);
@@ -76,8 +77,8 @@ where
 
     fn dirty(&self, vid: ViewId, xform: LocalToWorld, cx: &mut Context) {
         let mid = cx.child(vid, 0);
-        let before = cx.enter_memo(mid, &self.input);
-        if cx.memo_input_gen::<T>(mid) > cx.clean_gen {
+        let before = cx.enter_memo(mid, &self.input, self.func as usize);
+        if cx.memo_input_gen(mid) > cx.clean_gen {
             // A new input: redraw all of it.
             let rect = cx.get_layout(mid).rect;
             let pts: [LocalPoint; 4] = [
@@ -97,7 +98,7 @@ where
 
     fn hittest(&self, vid: ViewId, pt: LocalPoint, cx: &mut Context) -> Option<ViewId> {
         let mid = cx.child(vid, 0);
-        let before = cx.enter_memo(mid, &self.input);
+        let before = cx.enter_memo(mid, &self.input, self.func as usize);
         let cid = cx.child(mid, 0);
         let hit = (self.func)(&self.input, cx).hittest(cid, pt, cx);
         cx.leave_memo(before);
@@ -106,7 +107,7 @@ where
 
     fn commands(&self, vid: ViewId, cx: &mut Context, cmds: &mut Vec<CommandInfo>) {
         let mid = cx.child(vid, 0);
-        let before = cx.enter_memo(mid, &self.input);
+        let before = cx.enter_memo(mid, &self.input, self.func as usize);
         let cid = cx.child(mid, 0);
         (self.func)(&self.input, cx).commands(cid, cx, cmds);
         cx.leave_memo(before);
@@ -119,7 +120,7 @@ where
         nodes: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
     ) -> Option<accesskit::NodeId> {
         let mid = cx.child(vid, 0);
-        let before = cx.enter_memo(mid, &self.input);
+        let before = cx.enter_memo(mid, &self.input, self.func as usize);
 
         // The nodes under this view were sent in an earlier update and nothing they depend on
         // changed since.
@@ -138,6 +139,7 @@ where
         id
     }
 }
+
 impl<T, V> private::Sealed for MemoOnView<T, V> {}
 
 /// Caches the layout and accessibility nodes of the view `f` builds from `input`, apart from
@@ -145,16 +147,20 @@ impl<T, V> private::Sealed for MemoOnView<T, V> {}
 ///
 /// `f` is a function pointer, or a closure that captures nothing, so `input` is the only data
 /// that reaches it from the views around it; anything else it uses comes through the
-/// `Context`, whose reads are tracked. The view is laid out again only when `input` differs
-/// from the last one, when it's proposed another size, after `Context::invalidate_all`, or when
-/// a state under it or a state `f` or its views read is written. A write to the state of an
-/// enclosing `state` view leaves it alone unless `input` changed.
+/// `Context`, whose reads are tracked. The view is laid out again only when `input` or `f`
+/// differs from the last one (the branches of an `if` may give different functions), when it's
+/// proposed another size, after `Context::invalidate_all`, or when a state under it or a state
+/// `f` or its views read is written. A write to the state of an enclosing `state` view leaves
+/// it alone unless `input` changed.
+///
+/// `input` is `Eq`, so a value always equals itself: an `f32`, which can be NaN, goes in a
+/// type that compares its bits (`f32::to_bits`), or in an integer of what it shows.
 ///
 /// ```no_run
 /// # use rui::*;
 /// #[derive(Default)]
 /// struct Model {
-///     value: f32,
+///     count: u32,
 ///     title: String,
 /// }
 ///
@@ -162,8 +168,8 @@ impl<T, V> private::Sealed for MemoOnView<T, V> {}
 ///     state(Model::default, |model, cx| {
 ///         vstack((
 ///             cx[model].title.clone(),
-///             // Laid out again only when `value` changes, not `title`.
-///             memo_on(cx[model].value, |v, _| format!("{v}").padding(Auto)),
+///             // Laid out again only when `count` changes, not `title`.
+///             memo_on(cx[model].count, |n, _| format!("{n}").padding(Auto)),
 ///         ))
 ///     })
 ///     .run()
@@ -174,10 +180,8 @@ impl<T, V> private::Sealed for MemoOnView<T, V> {}
 /// compared with `Arc::ptr_eq` (in a wrapper type) suits a large part of a model. As with
 /// `memo`, `f` is still called, and its views built, on every draw, event and dirty walk. A new
 /// input makes lists around the `memo_on` check all their keys on their next walk, as
-/// `invalidate_all` does.
-pub fn memo_on<T: PartialEq + Clone + 'static, V: View>(
-    input: T,
-    f: fn(&T, &Context) -> V,
-) -> impl View {
+/// `invalidate_all` does. Inside it, lists don't depend on what the views above it read, so a
+/// write in one of their items lays out only that item, whatever else was written.
+pub fn memo_on<T: Eq + Clone + 'static, V: View>(input: T, f: fn(&T, &Context) -> V) -> impl View {
     MemoOnView { input, func: f }
 }

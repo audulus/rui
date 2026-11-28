@@ -83,6 +83,13 @@ pub struct Context {
     /// aren't folded into `ancestor_gen` there, and reading one there is a foreign read.
     pub(crate) memo_bound: ViewId,
 
+    /// During a walk, how many of `reads` were recorded when the walk entered the nearest
+    /// enclosing `memo_on` view.
+    pub(crate) memo_reads: usize,
+
+    /// During a walk, is the nearest enclosing `memo_on` view computing its layout?
+    pub(crate) memo_laying_out: bool,
+
     /// Which views each touch (or mouse pointer) is interacting with.
     pub(crate) touches: [ViewId; 16],
 
@@ -166,6 +173,8 @@ impl Context {
             reads: RefCell::new(vec![]),
             reading: Cell::new(0),
             memo_bound: ViewId::default(),
+            memo_reads: 0,
+            memo_laying_out: false,
             touches: [ViewId::default(); 16],
             starts: [LocalPoint::zero(); 16],
             previous_position: [LocalPoint::zero(); 16],

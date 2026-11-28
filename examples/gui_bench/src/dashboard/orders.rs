@@ -95,6 +95,8 @@ impl PartialEq for Table {
     }
 }
 
+impl Eq for Table {}
+
 /// Returns the orders card. It's laid out again only when what it shows changes, not on every
 /// write to the app state (a live update, say).
 pub fn view(app: StateHandle<App>, orders: Arc<Vec<Row>>, shown: Shown) -> impl View {
