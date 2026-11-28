@@ -1086,3 +1086,191 @@ fn test_access_sends_only_changed_plain_rows() {
     assert_eq!(calls.items(), [0, 0, 1]);
     assert_eq!(nodes.len(), 3);
 }
+
+thread_local! {
+    /// Builds of the views counted by the `memo_on` tests, whose functions can't capture a
+    /// counter.
+    static MEMO_ON_BUILDS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn memo_on_builds() -> usize {
+    MEMO_ON_BUILDS.with(|b| b.replace(0))
+}
+
+fn count_build() {
+    MEMO_ON_BUILDS.with(|b| b.set(b.get() + 1));
+}
+
+/// A root state of two fields, `value` and `other`, with a `memo_on` built from `value` alone
+/// and a sibling whose width is `other`.
+fn memo_on_sections() -> impl View {
+    state(
+        || (0i32, 0i32),
+        |app, cx| {
+            let (value, other) = cx[app];
+            hstack((
+                memo_on(value, |v, _| {
+                    count_build();
+                    rectangle().size([*v as f32 + 1.0, 10.0])
+                }),
+                rectangle().size([other as f32 + 1.0, 10.0]),
+            ))
+        },
+    )
+}
+
+#[test]
+fn test_memo_on_ignores_writes_its_input_doesnt_see() {
+    let ui = memo_on_sections();
+    let mut cx = Context::new();
+    let app = StateHandle::<(i32, i32)>::new(cx.root_id());
+    memo_on_builds();
+    layout(&mut cx, &ui);
+    assert_eq!(memo_on_builds(), 1);
+    let width = |cx: &Context| cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width();
+
+    // The enclosing state is written, and read whole by its function, but the input is the
+    // same, so the `memo_on` keeps its layout.
+    cx[app].1 = 4;
+    layout(&mut cx, &ui);
+    assert_eq!(memo_on_builds(), 0);
+
+    // A new input lays it out again.
+    cx[app].0 = 2;
+    layout(&mut cx, &ui);
+    assert_eq!(memo_on_builds(), 1);
+    assert_eq!(width(&cx), 3.0);
+
+    // And an unchanged one keeps it again.
+    cx[app].1 = 5;
+    layout(&mut cx, &ui);
+    assert_eq!(memo_on_builds(), 0);
+    assert_eq!(width(&cx), 3.0);
+}
+
+#[test]
+fn test_memo_on_redoes_results_cached_under_it_for_a_new_input() {
+    // The `state` view under the `memo_on` caches its own layout, built from the input.
+    let ui = state(
+        || 0i32,
+        |app, cx| {
+            memo_on(cx[app], |v, _| {
+                let w = *v as f32 + 1.0;
+                state(|| (), move |_, _| rectangle().size([w, 10.0]))
+            })
+        },
+    );
+    let mut cx = Context::new();
+    let app = StateHandle::<i32>::new(cx.root_id());
+    layout(&mut cx, &ui);
+    let width = |cx: &Context| cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width();
+    assert_eq!(width(&cx), 1.0);
+
+    cx[app] = 4;
+    layout(&mut cx, &ui);
+    assert_eq!(width(&cx), 5.0);
+}
+
+#[test]
+fn test_memo_on_follows_an_enclosing_state_read_through_its_input() {
+    // The input is a handle to the enclosing state, which the `memo_on`'s function reads.
+    let ui = state(
+        || 0i32,
+        |app, _| {
+            memo_on(app, |app, cx| {
+                rectangle().size([cx[*app] as f32 + 1.0, 10.0])
+            })
+        },
+    );
+    let mut cx = Context::new();
+    let app = StateHandle::<i32>::new(cx.root_id());
+    layout(&mut cx, &ui);
+    layout(&mut cx, &ui);
+
+    cx[app] = 4;
+    layout(&mut cx, &ui);
+    assert_eq!(cx.get_layout(cx.id_at(&[0, 0])).rect.width(), 5.0);
+}
+
+#[test]
+fn test_memo_on_nested_state_follows_an_enclosing_state_read_through_its_input() {
+    // A `state` view under the `memo_on` reads the enclosing state through the handle.
+    let ui = state(
+        || 0i32,
+        |app, _| {
+            memo_on(app, |app, _| {
+                let app = *app;
+                state(
+                    || (),
+                    move |_, cx| rectangle().size([cx[app] as f32 + 1.0, 10.0]),
+                )
+            })
+        },
+    );
+    let mut cx = Context::new();
+    let app = StateHandle::<i32>::new(cx.root_id());
+    layout(&mut cx, &ui);
+    // Reuse every cache once, so the reads have to carry over from reused results.
+    layout(&mut cx, &ui);
+
+    cx[app] = 4;
+    layout(&mut cx, &ui);
+    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width(), 5.0);
+}
+
+#[test]
+fn test_memo_on_follows_writes_under_it() {
+    let ui = state(
+        || (),
+        |_, _| {
+            memo_on((), |_, _| {
+                state(
+                    || 0i32,
+                    |w, cx| rectangle().size([cx[w] as f32 + 1.0, 10.0]),
+                )
+            })
+        },
+    );
+    let mut cx = Context::new();
+    layout(&mut cx, &ui);
+    let inner = StateHandle::<i32>::new(cx.id_at(&[0, 0, 0]));
+    cx[inner] = 4;
+    layout(&mut cx, &ui);
+    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width(), 5.0);
+}
+
+#[test]
+fn test_memo_on_access_ignores_writes_its_input_doesnt_see() {
+    let ui = state(
+        || (0i32, 0i32),
+        |app, cx| {
+            memo_on(cx[app].0, |_, _| {
+                count_build();
+                rectangle().size([10.0, 10.0]).role(accesskit::Role::Button)
+            })
+        },
+    );
+    let mut cx = Context::new();
+    cx.set_access_enabled(true);
+    let app = StateHandle::<(i32, i32)>::new(cx.root_id());
+    let mut nodes = vec![];
+    let root = cx.root_id();
+    ui.access(root, &mut cx, &mut nodes);
+    assert!(!nodes.is_empty());
+    memo_on_builds();
+
+    cx[app].1 = 1;
+    nodes.clear();
+    ui.access(root, &mut cx, &mut nodes);
+    assert_eq!(memo_on_builds(), 0);
+    assert!(
+        nodes
+            .iter()
+            .all(|(_, n)| n.role() != accesskit::Role::Button)
+    );
+
+    cx[app].0 = 1;
+    nodes.clear();
+    ui.access(root, &mut cx, &mut nodes);
+    assert_eq!(memo_on_builds(), 1);
+}

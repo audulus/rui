@@ -78,6 +78,11 @@ pub struct Context {
     /// How many `state` views are computing results to cache.
     pub(crate) reading: Cell<u32>,
 
+    /// During a walk, the nearest enclosing `memo_on` view, or the default id outside any.
+    /// The states above it reach the views under it only through its input, so their writes
+    /// aren't folded into `ancestor_gen` there, and reading one there is a foreign read.
+    pub(crate) memo_bound: ViewId,
+
     /// Which views each touch (or mouse pointer) is interacting with.
     pub(crate) touches: [ViewId; 16],
 
@@ -160,6 +165,7 @@ impl Context {
             ancestor_gen: Cell::new(0),
             reads: RefCell::new(vec![]),
             reading: Cell::new(0),
+            memo_bound: ViewId::default(),
             touches: [ViewId::default(); 16],
             starts: [LocalPoint::zero(); 16],
             previous_position: [LocalPoint::zero(); 16],

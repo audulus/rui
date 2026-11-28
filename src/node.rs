@@ -134,6 +134,13 @@ pub(crate) struct ListLayout {
     pub(crate) size: LocalSize,
 }
 
+/// The last input of a `memo_on` view, kept in its node's `state`.
+pub(crate) struct MemoInput<T> {
+    value: T,
+    /// `Context::write_gen` when the input last changed.
+    changed: u64,
+}
+
 /// What a `state` view's layout depends on, and the size it computed.
 struct LayoutCache {
     /// `Context::write_gen` when the layout started.
@@ -655,8 +662,9 @@ impl Context {
     }
 
     /// Stops recording for the `state` view at `id`, returning the states read since
-    /// `begin_reads` that are neither enclosing it nor under it, whose writes the generations
-    /// don't catch. The reads stay recorded for any enclosing `state` view.
+    /// `begin_reads` that are neither enclosing it (below the nearest `memo_on`) nor under it,
+    /// whose writes the generations don't catch. The reads stay recorded for any enclosing
+    /// `state` view.
     pub(crate) fn end_reads(&self, id: ViewId, start: usize) -> Box<[ViewId]> {
         let depth = self.reading.get() - 1;
         self.reading.set(depth);
@@ -664,7 +672,7 @@ impl Context {
         let mut foreign: Vec<ViewId> = reads[start..]
             .iter()
             .copied()
-            .filter(|r| !self.is_ancestor_or_self(*r, id) && !self.is_ancestor_or_self(id, *r))
+            .filter(|r| !self.encloses(*r, id) && !self.is_ancestor_or_self(id, *r))
             .collect();
         foreign.sort_by_key(|r| (r.index, r.generation));
         foreign.dedup();
@@ -695,6 +703,19 @@ impl Context {
         None
     }
 
+    /// Is `a` the node `b` or one of its ancestors below the nearest enclosing `memo_on`,
+    /// whose writes `ancestor_gen` catches during a walk?
+    fn encloses(&self, a: ViewId, b: ViewId) -> bool {
+        let mut node = b;
+        while self.is_live(node) && node != self.memo_bound {
+            if node == a {
+                return true;
+            }
+            node = self.nodes[node.index as usize].parent;
+        }
+        false
+    }
+
     /// Is `a` the node `b` or one of its ancestors?
     fn is_ancestor_or_self(&self, a: ViewId, b: ViewId) -> bool {
         let mut node = b;
@@ -717,6 +738,58 @@ impl Context {
 
     pub(crate) fn leave_state(&mut self, before: u64) {
         self.ancestor_gen.set(before);
+    }
+
+    /// Enters the `memo_on` view at `id` with `input` during a walk. Its views depend only on
+    /// `input` and on the states read under it, not on what the enclosing views read: when
+    /// `input` differs from the last one, the results cached under it go stale, and otherwise
+    /// they stay valid whatever was written above. Returns what `leave_memo` needs to restore.
+    pub(crate) fn enter_memo<T: PartialEq + Clone + 'static>(
+        &mut self,
+        id: ViewId,
+        input: &T,
+    ) -> (u64, ViewId) {
+        let unchanged = self
+            .node(id)
+            .state
+            .as_ref()
+            .and_then(|s| s.downcast_ref::<MemoInput<T>>())
+            .filter(|last| last.value == *input)
+            .map(|last| last.changed);
+        let input_gen = match unchanged {
+            Some(changed) => changed,
+            None => {
+                // The first input: nothing is cached under it yet. A new one: nothing is
+                // written, but the results cached under it before this generation are stale.
+                if self.node(id).state.is_some() {
+                    self.write_gen += 1;
+                }
+                let changed = self.write_gen;
+                self.node_mut(id).state = Some(Box::new(MemoInput {
+                    value: input.clone(),
+                    changed,
+                }));
+                changed
+            }
+        };
+        let before = (self.ancestor_gen.get(), self.memo_bound);
+        self.ancestor_gen.set(input_gen);
+        self.memo_bound = id;
+        before
+    }
+
+    pub(crate) fn leave_memo(&mut self, before: (u64, ViewId)) {
+        self.ancestor_gen.set(before.0);
+        self.memo_bound = before.1;
+    }
+
+    /// The write generation at which the input of the `memo_on` view at `id` last changed.
+    pub(crate) fn memo_input_gen<T: 'static>(&self, id: ViewId) -> u64 {
+        self.node(id)
+            .state
+            .as_ref()
+            .and_then(|s| s.downcast_ref::<MemoInput<T>>())
+            .map_or(0, |m| m.changed)
     }
 
     /// The size a `state` view at `id` computed for proposed size `proposed`, if it is still

@@ -40,6 +40,8 @@ mod list;
 pub use list::*;
 mod map;
 pub use map::*;
+mod memo_on;
+pub use memo_on::*;
 mod modview;
 pub use modview::*;
 mod offset;
