@@ -64,6 +64,9 @@ fn main() {
         LocalPoint::new(700.0, row_y(1.0)),
     ];
 
+    // The app's state, at the root.
+    let app = StateHandle::<dashboard::App>::new(cx.root_id());
+
     let mut run = |label: &str, cx: &mut Context, write: u8| {
         let mut process = 0.0;
         let mut update = 0.0;
@@ -71,6 +74,10 @@ fn main() {
         for i in 0..iters {
             if write == 2 {
                 cx.invalidate_all();
+            }
+            if write == 3 {
+                // A live update: a write to the app state that the orders table doesn't show.
+                cx[app].live.tick += 1;
             }
             if write == 1 {
                 let event = Event::TouchMove {
@@ -95,7 +102,12 @@ fn main() {
         );
     };
     let only = std::env::var("ONLY").ok();
-    for (label, write) in [("idle", 0), ("hover", 1), ("invalidate_all", 2)] {
+    for (label, write) in [
+        ("idle", 0),
+        ("hover", 1),
+        ("invalidate_all", 2),
+        ("tick", 3),
+    ] {
         if only.as_deref().is_none_or(|o| o == label) {
             run(label, &mut cx, write);
         }

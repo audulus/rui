@@ -76,19 +76,47 @@ impl Shown {
     }
 }
 
-/// Returns the orders card.
+/// What the orders card shows: the rows, the indices of the ones shown, and the sort. The
+/// `Arc`s are compared by pointer: `Shown` hands out the same indices until the filter changes.
+#[derive(Clone)]
+struct Table {
+    app: StateHandle<App>,
+    orders: Arc<Vec<Row>>,
+    ids: Arc<Vec<usize>>,
+    sorted: bool,
+}
+
+impl PartialEq for Table {
+    fn eq(&self, other: &Self) -> bool {
+        self.app == other.app
+            && Arc::ptr_eq(&self.orders, &other.orders)
+            && Arc::ptr_eq(&self.ids, &other.ids)
+            && self.sorted == other.sorted
+    }
+}
+
+/// Returns the orders card. It's laid out again only when what it shows changes, not on every
+/// write to the app state (a live update, say).
 pub fn view(app: StateHandle<App>, orders: Arc<Vec<Row>>, shown: Shown) -> impl View {
     memo(move |cx| {
         let state = &cx[app];
-        let ids = shown.get(&orders, state);
-        let orders = orders.clone();
-        vstack((
-            header(state.sorted, dash::CARD_RADIUS, move |cx| {
-                cx[app].sorted = !cx[app].sorted
-            }),
-            list_shared(ids, move |&i| row(&orders[i])),
-        ))
-        .background(Surface::CARD.view())
+        let table = Table {
+            app,
+            ids: shown.get(&orders, state),
+            orders: orders.clone(),
+            sorted: state.sorted,
+        };
+        memo_on(table, |table, _| {
+            let app = table.app;
+            let orders = table.orders.clone();
+            vstack((
+                header(table.sorted, dash::CARD_RADIUS, move |cx| {
+                    cx[app].sorted = !cx[app].sorted
+                }),
+                list_shared(table.ids.clone(), move |&i| row(&orders[i])),
+            ))
+            .background(Surface::CARD.view())
+        })
     })
 }
 
