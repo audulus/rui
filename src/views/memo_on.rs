@@ -1,6 +1,10 @@
 use crate::*;
 use std::any::Any;
 
+/// A `memo_on` view. Its own node is left to the views around it, which may cache on it: a
+/// list caches each item on the item's node, whatever the item's root. The input and the
+/// cached results are kept on its child, `cx.child(vid, 0)`, under which the view `func`
+/// builds is.
 #[derive(Clone)]
 pub struct MemoOnView<T, V> {
     input: T,
@@ -19,27 +23,30 @@ where
         cx: &mut Context,
         actions: &mut Vec<Box<dyn Any>>,
     ) {
-        let before = cx.enter_memo(vid, &self.input);
-        if !(matches!(event, Event::Anim) && cx.skip_anim(vid)) {
-            let cid = cx.child(vid, 0);
+        let mid = cx.child(vid, 0);
+        let before = cx.enter_memo(mid, &self.input);
+        if !(matches!(event, Event::Anim) && cx.skip_anim(mid)) {
+            let cid = cx.child(mid, 0);
             (self.func)(&self.input, cx).process(event, cid, cx, actions);
         }
         cx.leave_memo(before);
     }
 
     fn draw(&self, vid: ViewId, args: &mut DrawArgs) {
-        let before = args.cx.enter_memo(vid, &self.input);
-        let cid = args.cx.child(vid, 0);
+        let mid = args.cx.child(vid, 0);
+        let before = args.cx.enter_memo(mid, &self.input);
+        let cid = args.cx.child(mid, 0);
         (self.func)(&self.input, args.cx).draw(cid, args);
         args.cx.leave_memo(before);
     }
 
     fn layout(&self, vid: ViewId, args: &mut LayoutArgs) -> LocalSize {
-        let before = args.cx.enter_memo(vid, &self.input);
+        let mid = args.cx.child(vid, 0);
+        let before = args.cx.enter_memo(mid, &self.input);
 
         // Reuse the last layout unless the proposed size or the input changed, or a state it
         // depends on was written: one under it, or one it read.
-        if let Some(size) = args.cx.cached_layout(vid, args.sz) {
+        if let Some(size) = args.cx.cached_layout(mid, args.sz) {
             args.cx.leave_memo(before);
             return size;
         }
@@ -49,28 +56,30 @@ where
         let reads = args.cx.begin_reads();
 
         let view = (self.func)(&self.input, args.cx);
-        let cid = args.cx.child(vid, 0);
+        let cid = args.cx.child(mid, 0);
         let child_size = view.layout(cid, args);
 
-        let foreign = args.cx.end_reads(vid, reads);
+        let foreign = args.cx.end_reads(mid, reads);
         args.cx.leave_memo(before);
 
         let layout_box = LayoutBox {
             rect: LocalRect::new(LocalPoint::zero(), child_size),
             offset: LocalOffset::zero(),
         };
+        args.cx.update_layout(mid, layout_box);
         args.cx.update_layout(vid, layout_box);
         args.cx
-            .store_layout(vid, stamp, foreign, proposed, child_size);
+            .store_layout(mid, stamp, foreign, proposed, child_size);
 
         child_size
     }
 
     fn dirty(&self, vid: ViewId, xform: LocalToWorld, cx: &mut Context) {
-        let before = cx.enter_memo(vid, &self.input);
-        if cx.memo_input_gen::<T>(vid) > cx.clean_gen {
+        let mid = cx.child(vid, 0);
+        let before = cx.enter_memo(mid, &self.input);
+        if cx.memo_input_gen::<T>(mid) > cx.clean_gen {
             // A new input: redraw all of it.
-            let rect = cx.get_layout(vid).rect;
+            let rect = cx.get_layout(mid).rect;
             let pts: [LocalPoint; 4] = [
                 rect.min(),
                 [rect.max_x(), rect.min_y()].into(),
@@ -79,24 +88,26 @@ where
             ];
             let world_pts = pts.map(|p| xform.transform_point(p));
             cx.dirty_region.add_rect(WorldRect::from_points(world_pts));
-        } else if cx.is_subtree_dirty(vid) {
-            let cid = cx.child(vid, 0);
+        } else if cx.is_subtree_dirty(mid) {
+            let cid = cx.child(mid, 0);
             (self.func)(&self.input, cx).dirty(cid, xform, cx);
         }
         cx.leave_memo(before);
     }
 
     fn hittest(&self, vid: ViewId, pt: LocalPoint, cx: &mut Context) -> Option<ViewId> {
-        let before = cx.enter_memo(vid, &self.input);
-        let cid = cx.child(vid, 0);
+        let mid = cx.child(vid, 0);
+        let before = cx.enter_memo(mid, &self.input);
+        let cid = cx.child(mid, 0);
         let hit = (self.func)(&self.input, cx).hittest(cid, pt, cx);
         cx.leave_memo(before);
         hit
     }
 
     fn commands(&self, vid: ViewId, cx: &mut Context, cmds: &mut Vec<CommandInfo>) {
-        let before = cx.enter_memo(vid, &self.input);
-        let cid = cx.child(vid, 0);
+        let mid = cx.child(vid, 0);
+        let before = cx.enter_memo(mid, &self.input);
+        let cid = cx.child(mid, 0);
         (self.func)(&self.input, cx).commands(cid, cx, cmds);
         cx.leave_memo(before);
     }
@@ -107,26 +118,26 @@ where
         cx: &mut Context,
         nodes: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
     ) -> Option<accesskit::NodeId> {
-        let before = cx.enter_memo(vid, &self.input);
+        let mid = cx.child(vid, 0);
+        let before = cx.enter_memo(mid, &self.input);
 
         // The nodes under this view were sent in an earlier update and nothing they depend on
         // changed since.
-        if let Some(id) = cx.cached_access(vid) {
+        if let Some(id) = cx.cached_access(mid) {
             cx.leave_memo(before);
             return id;
         }
 
         let stamp = cx.write_gen;
         let reads = cx.begin_reads();
-        let cid = cx.child(vid, 0);
+        let cid = cx.child(mid, 0);
         let id = (self.func)(&self.input, cx).access(cid, cx, nodes);
-        let foreign = cx.end_reads(vid, reads);
+        let foreign = cx.end_reads(mid, reads);
         cx.leave_memo(before);
-        cx.store_access(vid, stamp, foreign, id);
+        cx.store_access(mid, stamp, foreign, id);
         id
     }
 }
-
 impl<T, V> private::Sealed for MemoOnView<T, V> {}
 
 /// Caches the layout and accessibility nodes of the view `f` builds from `input`, apart from

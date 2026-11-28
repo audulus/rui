@@ -1163,7 +1163,7 @@ fn test_memo_on_redoes_results_cached_under_it_for_a_new_input() {
     let mut cx = Context::new();
     let app = StateHandle::<i32>::new(cx.root_id());
     layout(&mut cx, &ui);
-    let width = |cx: &Context| cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width();
+    let width = |cx: &Context| cx.get_layout(cx.id_at(&[0, 0, 0, 0])).rect.width();
     assert_eq!(width(&cx), 1.0);
 
     cx[app] = 4;
@@ -1215,7 +1215,7 @@ fn test_memo_on_nested_state_follows_an_enclosing_state_read_through_its_input()
 
     cx[app] = 4;
     layout(&mut cx, &ui);
-    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width(), 5.0);
+    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0, 0])).rect.width(), 5.0);
 }
 
 #[test]
@@ -1233,10 +1233,10 @@ fn test_memo_on_follows_writes_under_it() {
     );
     let mut cx = Context::new();
     layout(&mut cx, &ui);
-    let inner = StateHandle::<i32>::new(cx.id_at(&[0, 0, 0]));
+    let inner = StateHandle::<i32>::new(cx.id_at(&[0, 0, 0, 0]));
     cx[inner] = 4;
     layout(&mut cx, &ui);
-    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0])).rect.width(), 5.0);
+    assert_eq!(cx.get_layout(cx.id_at(&[0, 0, 0, 0])).rect.width(), 5.0);
 }
 
 #[test]
@@ -1273,4 +1273,35 @@ fn test_memo_on_access_ignores_writes_its_input_doesnt_see() {
     nodes.clear();
     ui.access(root, &mut cx, &mut nodes);
     assert_eq!(memo_on_builds(), 1);
+}
+
+#[test]
+fn test_memo_on_as_a_list_item_follows_an_enclosing_state_read_through_its_input() {
+    // The list caches each item on the item's node; the `memo_on` at the item's root must
+    // still see the enclosing state it reads through the handle in its input.
+    let ui = state(
+        || 0i32,
+        |app, _| {
+            list(vec![0], move |_| {
+                memo_on(app, |app, cx| {
+                    rectangle().size([cx[*app] as f32 + 1.0, 10.0])
+                })
+            })
+        },
+    );
+    let mut cx = Context::new();
+    let app = StateHandle::<i32>::new(cx.root_id());
+    let width = |cx: &Context| cx.get_layout(cx.id_at(&[0, 0, hh(&0)])).rect.width();
+    layout(&mut cx, &ui);
+    layout(&mut cx, &ui);
+    assert_eq!(width(&cx), 1.0);
+
+    cx[app] = 4;
+    layout(&mut cx, &ui);
+    layout(&mut cx, &ui);
+    assert_eq!(width(&cx), 5.0);
+
+    cx[app] = 7;
+    layout(&mut cx, &ui);
+    assert_eq!(width(&cx), 8.0);
 }
