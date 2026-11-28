@@ -33,7 +33,7 @@ Examples serve as both demos and integration tests. Test by running them and ver
 
 **View System**: The fundamental building block is the `View` trait, which represents immutable UI components. Views are composed hierarchically to build complex UIs.
 
-**Context**: Stores all mutable UI state in a tree of nodes, one per view, kept in an arena (`src/node.rs`). The `Context` manages:
+**Context**: Stores all mutable UI state in the retained node tree, one node per view, kept in an arena (`src/node.rs`). The views are rebuilt on every walk; the nodes persist, so this is where anything that must outlive a walk goes. The `Context` manages:
 - Layout information for all views
 - User state created by `state` functions
 - Cached layout and accessibility results
