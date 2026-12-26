@@ -1,3 +1,41 @@
+//! Build reactive user interfaces by composing [views](View).
+//!
+//! A view describes what to display. For example, [`vstack`] arranges its
+//! children vertically, while [`hstack`] places them side by side.
+//! Use [`state`] to keep a value across rebuilds of a view.
+//!
+//! # A counter
+//!
+//! `state` takes an initializer and a function that builds the view.
+//! The second function receives a handle to the value and a shared
+//! [`Context`]. Index the context with the handle to read the current count.
+//! A [`button`] action receives a mutable context, so it can update the
+//! same value when clicked.
+//!
+//! ```no_run
+//! # #[cfg(feature = "winit")]
+//! # {
+//! use rui::*;
+//!
+//! state(
+//!     || 0,
+//!     |count, cx| {
+//!         vstack((
+//!             cx[count].padding(Auto),
+//!             button("Increment", move |cx| {
+//!                 cx[count] += 1;
+//!             }),
+//!         ))
+//!     },
+//! )
+//! .run();
+//! # }
+//! ```
+//!
+//! The default `winit` feature provides the `.run()` method, which opens a
+//! window and starts the event loop. See [`state`] for more on how rui
+//! tracks which views depend on a value.
+
 // #![feature(type_alias_impl_trait)]
 
 pub use vger;
